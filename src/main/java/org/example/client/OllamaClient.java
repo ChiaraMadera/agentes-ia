@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.example.config.Config;
 import org.example.dtos.RequestDTO;
 import org.example.dtos.ResponseDTO;
+import org.example.dtos.TagsResponseDTO;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -18,6 +19,9 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import java.util.function.Consumer;
 
 /**
@@ -59,17 +63,24 @@ public class OllamaClient implements LlmClient, AutoCloseable {
 
     @Override
     public String generate(String prompt) {
-        if (prompt == null || prompt.isBlank()) {
+        return generate(LlmRequest.of(prompt));
+    }
+
+    @Override
+    public String generate(LlmRequest llmRequest) {
+        Objects.requireNonNull(llmRequest, "llmRequest");
+        if (llmRequest.prompt() == null || llmRequest.prompt().isBlank()) {
             throw new LlmClientException("El prompt está vacío");
         }
 
-        HttpRequest request = buildRequest(prompt, false);
+        String model = resolveModel(llmRequest);
+        HttpRequest request = buildRequest(llmRequest, model, false);
         long startedAt = System.nanoTime();
-        HttpResponse<String> response = sendWithRetry(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+        HttpResponse<String> response = sendWithRetry(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8), model);
         long elapsedMs = (System.nanoTime() - startedAt) / 1_000_000;
 
         LOGGER.info("Ollama respondió {} en {} ms con el modelo {}",
-                response.statusCode(), elapsedMs, config.getModel());
+                response.statusCode(), elapsedMs, model);
 
         if (response.statusCode() / 100 != 2) {
             String detail = describeError(response.body());
@@ -83,13 +94,20 @@ public class OllamaClient implements LlmClient, AutoCloseable {
 
     @Override
     public String generateStreaming(String prompt, Consumer<String> onChunk) {
-        if (prompt == null || prompt.isBlank()) {
+        return generateStreaming(LlmRequest.of(prompt), onChunk);
+    }
+
+    @Override
+    public String generateStreaming(LlmRequest llmRequest, Consumer<String> onChunk) {
+        Objects.requireNonNull(llmRequest, "llmRequest");
+        if (llmRequest.prompt() == null || llmRequest.prompt().isBlank()) {
             throw new LlmClientException("El prompt está vacío");
         }
 
-        HttpRequest request = buildRequest(prompt, true);
+        String model = resolveModel(llmRequest);
+        HttpRequest request = buildRequest(llmRequest, model, true);
         long startedAt = System.nanoTime();
-        HttpResponse<InputStream> response = sendWithRetry(request, HttpResponse.BodyHandlers.ofInputStream());
+        HttpResponse<InputStream> response = sendWithRetry(request, HttpResponse.BodyHandlers.ofInputStream(), model);
 
         if (response.statusCode() / 100 != 2) {
             String rawBody = readAllSilently(response.body());
@@ -138,7 +156,7 @@ public class OllamaClient implements LlmClient, AutoCloseable {
 
         long elapsedMs = (System.nanoTime() - startedAt) / 1_000_000;
         LOGGER.info("Ollama streaming respondió {} en {} ms con el modelo {}",
-                response.statusCode(), elapsedMs, config.getModel());
+                response.statusCode(), elapsedMs, model);
 
         if (!streamCompleted) {
             throw new LlmClientException("La respuesta de Ollama se cortó antes de completarse");
@@ -152,12 +170,68 @@ public class OllamaClient implements LlmClient, AutoCloseable {
     }
 
     @Override
+    public String defaultModel() {
+        return config.getModel();
+    }
+
+    @Override
+    public List<String> listModels() {
+        URI tagsUri = URI.create(config.getUrl()).resolve("/api/tags");
+        HttpRequest request = HttpRequest.newBuilder()
+                .uri(tagsUri)
+                .timeout(config.getConnectTimeout())
+                .GET()
+                .build();
+
+        HttpResponse<String> response = sendWithRetry(
+                request,
+                HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8),
+                config.getModel());
+
+        if (response.statusCode() / 100 != 2) {
+            String detail = describeError(response.body());
+            throw new LlmClientException(
+                    "Ollama rechazó la consulta de modelos (HTTP " + response.statusCode() + "): " + detail);
+        }
+
+        final TagsResponseDTO tags;
+        try {
+            tags = mapper.readValue(response.body(), TagsResponseDTO.class);
+        } catch (JsonProcessingException e) {
+            throw new LlmClientException(
+                    "La lista de modelos de Ollama no es JSON válido: " + preview(response.body()), e);
+        }
+
+        if (tags == null || tags.models() == null) {
+            return List.of();
+        }
+        return tags.models().stream()
+                .filter(Objects::nonNull)
+                .map(TagsResponseDTO.ModelInfo::name)
+                .filter(name -> name != null && !name.isBlank())
+                .distinct()
+                .toList();
+    }
+
+    @Override
     public void close() {
         httpClient.close();
     }
 
-    private HttpRequest buildRequest(String prompt, boolean stream) {
-        RequestDTO body = new RequestDTO(config.getModel(), prompt, stream);
+    private String resolveModel(LlmRequest request) {
+        return (request.model() != null && !request.model().isBlank())
+                ? request.model().trim()
+                : config.getModel();
+    }
+
+    private HttpRequest buildRequest(LlmRequest llmRequest, String model, boolean stream) {
+        String system = (llmRequest.systemPrompt() != null && !llmRequest.systemPrompt().isBlank())
+                ? llmRequest.systemPrompt()
+                : null;
+        Map<String, Object> options = llmRequest.temperature() != null
+                ? Map.of("temperature", llmRequest.temperature())
+                : null;
+        RequestDTO body = new RequestDTO(model, llmRequest.prompt(), system, stream, options);
 
         final String json;
         try {
@@ -174,7 +248,10 @@ public class OllamaClient implements LlmClient, AutoCloseable {
                 .build();
     }
 
-    private <T> HttpResponse<T> sendWithRetry(HttpRequest request, HttpResponse.BodyHandler<T> handler) {
+    private <T> HttpResponse<T> sendWithRetry(
+            HttpRequest request,
+            HttpResponse.BodyHandler<T> handler,
+            String model) {
         IOException lastIo = null;
         for (int attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
             try {
@@ -182,7 +259,7 @@ public class OllamaClient implements LlmClient, AutoCloseable {
             } catch (HttpTimeoutException e) {
                 throw new LlmClientException(
                         "Ollama no respondió en " + config.getRequestTimeout().toSeconds()
-                                + " s (modelo " + config.getModel() + ")", e);
+                                + " s (modelo " + model + ")", e);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 throw new LlmClientException("La llamada al LLM fue interrumpida", e);

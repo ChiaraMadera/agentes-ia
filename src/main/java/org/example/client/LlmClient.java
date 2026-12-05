@@ -1,7 +1,7 @@
 package org.example.client;
 
-import org.example.client.LlmClientException;
-
+import java.util.List;
+import java.util.Objects;
 import java.util.function.Consumer;
 
 /**
@@ -22,14 +22,23 @@ public interface LlmClient {
     String generate(String prompt);
 
     /**
+     * Envía una petición estructurada (con {@code systemPrompt}, modelo y opciones)
+     * y devuelve la respuesta completa del modelo.
+     */
+    default String generate(LlmRequest request) {
+        Objects.requireNonNull(request, "request");
+        return generate(request.prompt());
+    }
+
+    /**
      * Envía un prompt y entrega la respuesta por fragmentos a medida que llega.
      *
      * <p>La implementación por defecto delega en {@link #generate(String)} y entrega
      * el resultado completo como un único fragmento, de modo que los dobles de prueba
      * no necesiten implementar streaming.
      *
-     * @param prompt   texto de entrada ya construido por el agente
-     * @param onChunk  consumidor de cada fragmento recibido (puede ser {@code null})
+     * @param prompt  texto de entrada ya construido por el agente
+     * @param onChunk consumidor de cada fragmento recibido (puede ser {@code null})
      * @return texto completo generado por el modelo
      * @throws LlmClientException si la llamada falla o la respuesta no es utilizable
      */
@@ -39,5 +48,23 @@ public interface LlmClient {
             onChunk.accept(result);
         }
         return result;
+    }
+
+    /**
+     * Envía una petición estructurada entregando la respuesta por fragmentos.
+     */
+    default String generateStreaming(LlmRequest request, Consumer<String> onChunk) {
+        Objects.requireNonNull(request, "request");
+        return generateStreaming(request.prompt(), onChunk);
+    }
+
+    /** Modelo configurado por defecto, o cadena vacía si no aplica. */
+    default String defaultModel() {
+        return "";
+    }
+
+    /** Lista los modelos disponibles en el backend, o una lista vacía si no se soporta. */
+    default List<String> listModels() {
+        return List.of();
     }
 }
