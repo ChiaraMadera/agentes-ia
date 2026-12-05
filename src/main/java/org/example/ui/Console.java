@@ -89,9 +89,18 @@ public class Console {
                 continue;
             }
 
+            boolean[] printedChunk = {false};
             try {
-                out.println(selected.create(client).execute(prompt));
+                selected.create(client).executeStreaming(prompt, chunk -> {
+                    printedChunk[0] = true;
+                    out.print(chunk);
+                    out.flush();
+                });
+                out.println();
             } catch (Exception e) {
+                if (printedChunk[0]) {
+                    out.println();
+                }
                 String message = e.getMessage() != null ? e.getMessage() : e.toString();
                 out.println("Error: " + message);
             }
