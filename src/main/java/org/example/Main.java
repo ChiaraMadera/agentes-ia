@@ -1,10 +1,12 @@
 package org.example;
 
 import com.formdev.flatlaf.FlatLightLaf;
+import org.example.agents.AgentRegistry;
 import org.example.client.LlmClient;
 import org.example.client.OllamaClient;
 import org.example.config.Config;
 import org.example.config.ConfigException;
+import org.example.export.ResultExporter;
 import org.example.ui.AgentUI;
 import org.example.ui.Console;
 
@@ -43,17 +45,20 @@ public class Main {
             return;
         }
 
+        AgentRegistry registry = AgentRegistry.defaultRegistry();
+
         if (consoleMode) {
             try (OllamaClient client = new OllamaClient(config)) {
-                new Console(client).menu();
+                new Console(client, registry).menu();
             }
             return;
         }
 
         LlmClient client = new OllamaClient(config);
+        ResultExporter exporter = new ResultExporter();
         SwingUtilities.invokeLater(() -> {
             installLookAndFeel();
-            new AgentUI(client).setVisible(true);
+            new AgentUI(client, registry, exporter).setVisible(true);
         });
     }
 

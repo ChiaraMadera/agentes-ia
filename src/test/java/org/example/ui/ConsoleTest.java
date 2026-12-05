@@ -1,5 +1,7 @@
 package org.example.ui;
 
+import org.example.agents.AgentDefinition;
+import org.example.agents.AgentRegistry;
 import org.example.client.LlmClient;
 import org.example.client.LlmClientException;
 import org.junit.jupiter.api.Test;
@@ -8,6 +10,7 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -61,5 +64,19 @@ class ConsoleTest {
         LlmClient client = prompt -> "ok";
         String output = run("0\n", client);
         assertTrue(output.toLowerCase().contains("saliendo"));
+    }
+
+    @Test
+    void usaRegistroDeAgentesInyectado() {
+        AgentRegistry custom = AgentRegistry.of(List.of(
+                AgentDefinition.fromPrompt("custom", "Agente Custom", "Texto:", text -> "CUSTOM:" + text)
+        ));
+        ByteArrayInputStream in = new ByteArrayInputStream("1\nhola\n0\n".getBytes(StandardCharsets.UTF_8));
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        new Console(prompt -> "eco:" + prompt, custom, in, new PrintStream(out, true, StandardCharsets.UTF_8)).menu();
+
+        String output = out.toString(StandardCharsets.UTF_8);
+        assertTrue(output.contains("1- Agente Custom"));
+        assertTrue(output.contains("eco:CUSTOM:hola"));
     }
 }
