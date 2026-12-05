@@ -8,13 +8,17 @@ import org.example.dtos.ResponseDTO;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
+import java.util.function.Consumer;
 
 /**
  * Implementación de {@link LlmClient} contra la API de generación de Ollama.
@@ -23,10 +27,11 @@ import java.nio.charset.StandardCharsets;
  * validar el status HTTP, respetar un timeout y distinguir una falla de una respuesta
  * real del modelo.
  */
-public class OllamaClient implements LlmClient {
+public class OllamaClient implements LlmClient, AutoCloseable {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(OllamaClient.class);
     private static final int MAX_BODY_PREVIEW = 200;
+    private static final int MAX_ATTEMPTS = 3;
 
     private final Config config;
     private final HttpClient httpClient;
@@ -77,45 +82,38 @@ public class OllamaClient implements LlmClient {
     }
 
     @Override
-    public String generateStreaming(String prompt, java.util.function.Consumer<String> onChunk) {
+    public String generateStreaming(String prompt, Consumer<String> onChunk) {
         if (prompt == null || prompt.isBlank()) {
             throw new LlmClientException("El prompt está vacío");
         }
 
         HttpRequest request = buildRequest(prompt, true);
         long startedAt = System.nanoTime();
-
-        final HttpResponse<java.util.stream.Stream<String>> response;
-        response = sendWithRetry(request, HttpResponse.BodyHandlers.ofLines());
-
-        long elapsedMs = (System.nanoTime() - startedAt) / 1_000_000;
-        LOGGER.info("Ollama streaming respondió {} en {} ms con el modelo {}",
-                response.statusCode(), elapsedMs, config.getModel());
+        HttpResponse<InputStream> response = sendWithRetry(request, HttpResponse.BodyHandlers.ofInputStream());
 
         if (response.statusCode() / 100 != 2) {
-            String detail = response.body().collect(java.util.stream.Collectors.joining("\n"));
-            if (detail.isBlank()) {
-                detail = "<cuerpo vacío>";
-            }
+            String rawBody = readAllSilently(response.body());
+            String detail = describeError(rawBody);
+            LOGGER.warn("Ollama rechazó la petición de streaming (HTTP {}): {}",
+                    response.statusCode(), detail);
             throw new LlmClientException(
                     "Ollama rechazó la petición (HTTP " + response.statusCode() + "): " + detail);
         }
 
         StringBuilder accumulated = new StringBuilder();
-        try (java.util.stream.Stream<String> lines = response.body()) {
-            java.util.Iterator<String> it = lines.iterator();
-            while (it.hasNext()) {
-                String line = it.next();
-                if (line == null || line.isBlank()) {
+        boolean streamCompleted = false;
+
+        try (InputStream body = response.body();
+             BufferedReader reader = new BufferedReader(new InputStreamReader(body, StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = reader.readLine()) != null) {
+                if (Thread.currentThread().isInterrupted()) {
+                    throw new LlmClientException("La llamada al LLM fue interrumpida");
+                }
+                if (line.isBlank()) {
                     continue;
                 }
-                ResponseDTO chunk;
-                try {
-                    chunk = mapper.readValue(line, ResponseDTO.class);
-                } catch (JsonProcessingException e) {
-                    throw new LlmClientException(
-                            "La respuesta del LLM no es JSON válido: " + preview(line), e);
-                }
+                ResponseDTO chunk = parse(line);
                 if (chunk.error() != null && !chunk.error().isBlank()) {
                     throw new LlmClientException(chunk.error());
                 }
@@ -125,7 +123,25 @@ public class OllamaClient implements LlmClient {
                         onChunk.accept(chunk.response());
                     }
                 }
+                if (Boolean.TRUE.equals(chunk.done())) {
+                    streamCompleted = true;
+                    break;
+                }
             }
+        } catch (IOException e) {
+            if (Thread.currentThread().isInterrupted() || hasInterruptedCause(e)) {
+                Thread.currentThread().interrupt();
+                throw new LlmClientException("La llamada al LLM fue interrumpida", e);
+            }
+            throw new LlmClientException("Se perdió la conexión con Ollama durante el streaming", e);
+        }
+
+        long elapsedMs = (System.nanoTime() - startedAt) / 1_000_000;
+        LOGGER.info("Ollama streaming respondió {} en {} ms con el modelo {}",
+                response.statusCode(), elapsedMs, config.getModel());
+
+        if (!streamCompleted) {
+            throw new LlmClientException("La respuesta de Ollama se cortó antes de completarse");
         }
 
         String result = accumulated.toString();
@@ -133,6 +149,11 @@ public class OllamaClient implements LlmClient {
             throw new LlmClientException("Ollama devolvió una respuesta vacía");
         }
         return result;
+    }
+
+    @Override
+    public void close() {
+        httpClient.close();
     }
 
     private HttpRequest buildRequest(String prompt, boolean stream) {
@@ -153,16 +174,15 @@ public class OllamaClient implements LlmClient {
                 .build();
     }
 
-    private static final int MAX_ATTEMPTS = 3;
-
     private <T> HttpResponse<T> sendWithRetry(HttpRequest request, HttpResponse.BodyHandler<T> handler) {
         IOException lastIo = null;
-        HttpTimeoutException lastTimeout = null;
         for (int attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
             try {
                 return httpClient.send(request, handler);
             } catch (HttpTimeoutException e) {
-                lastTimeout = e;
+                throw new LlmClientException(
+                        "Ollama no respondió en " + config.getRequestTimeout().toSeconds()
+                                + " s (modelo " + config.getModel() + ")", e);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 throw new LlmClientException("La llamada al LLM fue interrumpida", e);
@@ -180,14 +200,26 @@ public class OllamaClient implements LlmClient {
             }
         }
 
-        if (lastTimeout != null) {
-            throw new LlmClientException(
-                    "Ollama no respondió en " + config.getRequestTimeout().toSeconds()
-                            + " s (modelo " + config.getModel() + ")", lastTimeout);
-        }
         throw new LlmClientException(
                 "No se pudo conectar con Ollama en " + config.getUrl()
                         + "; verificá que el servicio esté corriendo", lastIo);
+    }
+
+    private static String readAllSilently(InputStream body) {
+        try (InputStream in = body) {
+            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            return "";
+        }
+    }
+
+    private static boolean hasInterruptedCause(Throwable t) {
+        for (Throwable current = t; current != null; current = current.getCause()) {
+            if (current instanceof InterruptedException) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private String extractResponse(String body) {

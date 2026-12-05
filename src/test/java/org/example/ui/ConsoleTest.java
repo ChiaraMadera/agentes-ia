@@ -1,6 +1,5 @@
 package org.example.ui;
 
-import org.example.agents.AgentType;
 import org.example.client.LlmClient;
 import org.example.client.LlmClientException;
 import org.junit.jupiter.api.Test;
@@ -17,7 +16,7 @@ class ConsoleTest {
     private static String run(String input, LlmClient client) {
         ByteArrayInputStream in = new ByteArrayInputStream(input.getBytes(StandardCharsets.UTF_8));
         ByteArrayOutputStream out = new ByteArrayOutputStream();
-        new Console(client, in, new PrintStream(out)).menu();
+        new Console(client, in, new PrintStream(out, true, StandardCharsets.UTF_8)).menu();
         return out.toString(StandardCharsets.UTF_8);
     }
 

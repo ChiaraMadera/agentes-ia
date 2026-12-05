@@ -2,10 +2,10 @@ package org.example.ui;
 
 import org.example.agents.AgentType;
 import org.example.client.LlmClient;
-import org.example.client.LlmClientException;
 
 import java.io.InputStream;
 import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
 import java.util.Objects;
 import java.util.Scanner;
 
@@ -29,7 +29,7 @@ public class Console {
     /** Constructor que permite inyectar entrada y salida para pruebas. */
     public Console(LlmClient client, InputStream in, PrintStream out) {
         this.client = Objects.requireNonNull(client, "client");
-        this.scanner = new Scanner(Objects.requireNonNull(in, "in"));
+        this.scanner = new Scanner(Objects.requireNonNull(in, "in"), StandardCharsets.UTF_8);
         this.out = Objects.requireNonNull(out, "out");
     }
 

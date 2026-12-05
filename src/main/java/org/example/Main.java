@@ -1,5 +1,6 @@
 package org.example;
 
+import com.formdev.flatlaf.FlatLightLaf;
 import org.example.client.LlmClient;
 import org.example.client.OllamaClient;
 import org.example.config.Config;
@@ -20,40 +21,49 @@ public class Main {
     private static final String CONSOLE_FLAG = "--console";
 
     public static void main(String[] args) {
+        boolean consoleMode = args.length > 0 && CONSOLE_FLAG.equalsIgnoreCase(args[0]);
+
+        final Config config;
         try {
-            Class.forName("com.formdev.flatlaf.FlatLightLaf");
-            UIManager.setLookAndFeel("com.formdev.flatlaf.FlatLightLaf");
-        } catch (Exception e) {
+            config = Config.load();
+        } catch (ConfigException e) {
+            if (consoleMode) {
+                System.err.println("Configuración inválida: " + e.getMessage());
+                System.exit(1);
+                return;
+            }
+            SwingUtilities.invokeLater(() -> {
+                installLookAndFeel();
+                JOptionPane.showMessageDialog(null,
+                        "Configuración inválida: " + e.getMessage(),
+                        "Error de configuración",
+                        JOptionPane.ERROR_MESSAGE);
+                System.exit(1);
+            });
+            return;
+        }
+
+        if (consoleMode) {
+            try (OllamaClient client = new OllamaClient(config)) {
+                new Console(client).menu();
+            }
+            return;
+        }
+
+        LlmClient client = new OllamaClient(config);
+        SwingUtilities.invokeLater(() -> {
+            installLookAndFeel();
+            new AgentUI(client).setVisible(true);
+        });
+    }
+
+    private static void installLookAndFeel() {
+        if (!FlatLightLaf.setup()) {
             try {
                 UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName());
             } catch (Exception ignored) {
                 // Se usa el L&F por defecto.
             }
         }
-
-        final Config config;
-        try {
-            config = Config.load();
-        } catch (ConfigException e) {
-            if (args.length > 0 && CONSOLE_FLAG.equalsIgnoreCase(args[0])) {
-                System.err.println("Configuración inválida: " + e.getMessage());
-            } else {
-                JOptionPane.showMessageDialog(null,
-                        "Configuración inválida: " + e.getMessage(),
-                        "Error de configuración",
-                        JOptionPane.ERROR_MESSAGE);
-            }
-            System.exit(1);
-            return;
-        }
-
-        LlmClient client = new OllamaClient(config);
-
-        if (args.length > 0 && CONSOLE_FLAG.equalsIgnoreCase(args[0])) {
-            new Console(client).menu();
-            return;
-        }
-
-        SwingUtilities.invokeLater(() -> new AgentUI(client).setVisible(true));
     }
 }
