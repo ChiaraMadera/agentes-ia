@@ -80,4 +80,16 @@ class ConfigTest {
     void fallaSiStreamEsNull() {
         assertThrows(ConfigException.class, () -> Config.load(null));
     }
+
+    @Test
+    void leePropiedadesEnUtf8() {
+        String props = """
+                ollama.url=http://localhost:11434/api/generate
+                ollama.model=modelo-español:1b
+                """;
+
+        Config config = Config.load(stream(props));
+
+        assertEquals("modelo-español:1b", config.getModel());
+    }
 }

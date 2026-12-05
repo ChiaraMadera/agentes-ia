@@ -2,8 +2,10 @@ package org.example.config;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Properties;
 
@@ -67,7 +69,7 @@ public final class Config {
 
         Properties properties = new Properties();
         try {
-            properties.load(input);
+            properties.load(new InputStreamReader(input, StandardCharsets.UTF_8));
         } catch (IOException e) {
             throw new ConfigException("No se pudo leer la configuración", e);
         }
