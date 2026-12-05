@@ -92,4 +92,36 @@ class ConfigTest {
 
         assertEquals("modelo-español:1b", config.getModel());
     }
+
+    @Test
+    void cargaConfiguracionDesdeClasspath() {
+        Config config = Config.load();
+
+        assertTrue(config.getUrl().startsWith("http"));
+        assertTrue(!config.getModel().isBlank());
+        assertTrue(config.getRequestTimeout().toSeconds() > 0);
+    }
+
+    @Test
+    void fallaSiUrlEstaMalformada() {
+        String props = """
+                ollama.url=http://local host:11434/api/generate
+                ollama.model=llama3.2:3b
+                """;
+
+        ConfigException ex = assertThrows(ConfigException.class, () -> Config.load(stream(props)));
+        assertTrue(ex.getMessage().contains("ollama.url"));
+    }
+
+    @Test
+    void fallaSiTimeoutNoEsNumerico() {
+        String props = """
+                ollama.url=http://localhost:11434/api/generate
+                ollama.model=llama3.2:3b
+                ollama.timeout.seconds=abc
+                """;
+
+        ConfigException ex = assertThrows(ConfigException.class, () -> Config.load(stream(props)));
+        assertTrue(ex.getMessage().contains("ollama.timeout.seconds"));
+    }
 }
