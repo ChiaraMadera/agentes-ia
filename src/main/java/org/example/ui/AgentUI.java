@@ -7,7 +7,16 @@ import org.slf4j.LoggerFactory;
 
 import javax.swing.*;
 import java.awt.*;
+import java.awt.event.ActionEvent;
+import java.io.File;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
+import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutionException;
 
 /**
@@ -32,7 +41,7 @@ public class AgentUI extends JFrame {
     private final JButton clearButton;
     private final JProgressBar progressBar;
 
-    private SwingWorker<String, Void> currentWorker;
+    private SwingWorker<String, String> currentWorker;
 
     public AgentUI(LlmClient client) {
         this.client = Objects.requireNonNull(client, "client");
@@ -140,7 +149,7 @@ public class AgentUI extends JFrame {
         inputMap.put(KeyStroke.getKeyStroke("control ENTER"), "execute");
         actionMap.put("execute", new AbstractAction() {
             @Override
-            public void actionPerformed(java.awt.event.ActionEvent e) {
+            public void actionPerformed(ActionEvent e) {
                 executeAgent();
             }
         });
@@ -163,6 +172,10 @@ public class AgentUI extends JFrame {
     }
 
     private void executeAgent() {
+        if (currentWorker != null && !currentWorker.isDone()) {
+            return;
+        }
+
         AgentType selected = (AgentType) agentComboBox.getSelectedItem();
         if (selected == null) {
             JOptionPane.showMessageDialog(this,
@@ -183,6 +196,8 @@ public class AgentUI extends JFrame {
 
         executeButton.setEnabled(false);
         cancelButton.setEnabled(true);
+        exportButton.setEnabled(false);
+        clearButton.setEnabled(false);
         agentComboBox.setEnabled(false);
         progressBar.setVisible(true);
         outputArea.setText("");
@@ -190,13 +205,26 @@ public class AgentUI extends JFrame {
         currentWorker = new SwingWorker<>() {
             @Override
             protected String doInBackground() {
-                selected.create(client).executeStreaming(input, chunk ->
-                        SwingUtilities.invokeLater(() -> outputArea.append(chunk)));
-                return null;
+                return selected.create(client).executeStreaming(input, chunk -> {
+                    if (!isCancelled()) {
+                        publish(chunk);
+                    }
+                });
+            }
+
+            @Override
+            protected void process(List<String> chunks) {
+                if (isCancelled()) {
+                    return;
+                }
+                for (String chunk : chunks) {
+                    outputArea.append(chunk);
+                }
             }
 
             @Override
             protected void done() {
+                boolean succeeded = false;
                 try {
                     if (isCancelled()) {
                         outputArea.setText("Operación cancelada.");
@@ -206,17 +234,19 @@ public class AgentUI extends JFrame {
                     if (result != null && !result.isEmpty() && outputArea.getText().isEmpty()) {
                         outputArea.setText(result);
                     }
-                } catch (java.util.concurrent.CancellationException e) {
+                    succeeded = !outputArea.getText().isBlank();
+                } catch (CancellationException e) {
                     outputArea.setText("Operación cancelada.");
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
+                    outputArea.setText("Operación cancelada.");
                 } catch (ExecutionException e) {
                     showExecutionError(e);
                 } finally {
                     executeButton.setEnabled(true);
                     cancelButton.setEnabled(false);
-                    boolean hasResult = !outputArea.getText().isBlank();
-                    exportButton.setEnabled(hasResult);
+                    clearButton.setEnabled(true);
+                    exportButton.setEnabled(succeeded);
                     agentComboBox.setEnabled(true);
                     progressBar.setVisible(false);
                     currentWorker = null;
@@ -259,27 +289,34 @@ public class AgentUI extends JFrame {
             return;
         }
 
-        java.io.File exportsDir = new java.io.File("exports");
-        exportsDir.mkdirs();
+        File exportsDir = new File("exports");
+        String timestamp = LocalDateTime.now()
+                .format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"));
+        File suggested = new File(exportsDir, "resultado-" + timestamp + ".txt");
 
-        String timestamp = java.time.LocalDateTime.now()
-                .format(java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"));
-        java.io.File suggested = new java.io.File(exportsDir, "resultado-" + timestamp + ".txt");
-
-        JFileChooser chooser = new JFileChooser(exportsDir);
+        JFileChooser chooser = new JFileChooser(exportsDir.exists() ? exportsDir : new File("."));
         chooser.setSelectedFile(suggested);
         if (chooser.showSaveDialog(this) != JFileChooser.APPROVE_OPTION) {
             return;
         }
 
-        java.io.File file = chooser.getSelectedFile();
-        try (java.io.FileWriter writer = new java.io.FileWriter(file)) {
-            writer.write(text);
+        File file = chooser.getSelectedFile();
+        File parent = file.getParentFile();
+        if (parent != null && !parent.exists() && !parent.mkdirs()) {
+            JOptionPane.showMessageDialog(this,
+                    "No se pudo crear el directorio de destino: " + parent.getPath(),
+                    "Error al exportar",
+                    JOptionPane.ERROR_MESSAGE);
+            return;
+        }
+
+        try {
+            Files.writeString(file.toPath(), text, StandardCharsets.UTF_8);
             JOptionPane.showMessageDialog(this,
                     "Archivo exportado exitosamente.",
                     "Exportar",
                     JOptionPane.INFORMATION_MESSAGE);
-        } catch (java.io.IOException e) {
+        } catch (IOException e) {
             LOGGER.error("Error al exportar el resultado", e);
             JOptionPane.showMessageDialog(this,
                     "No se pudo exportar el archivo: " + e.getMessage(),
@@ -289,6 +326,9 @@ public class AgentUI extends JFrame {
     }
 
     private void clearFields() {
+        if (currentWorker != null && !currentWorker.isDone()) {
+            return;
+        }
         inputArea.setText("");
         outputArea.setText("");
         progressBar.setVisible(false);
