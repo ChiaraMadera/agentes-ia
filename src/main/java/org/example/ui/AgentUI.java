@@ -1,7 +1,9 @@
 package org.example.ui;
 
-import org.example.agents.AgentType;
+import org.example.agents.AgentDefinition;
+import org.example.agents.AgentRegistry;
 import org.example.client.LlmClient;
+import org.example.export.ResultExporter;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -10,10 +12,7 @@ import java.awt.*;
 import java.awt.event.ActionEvent;
 import java.io.File;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.time.LocalDateTime;
-import java.time.format.DateTimeFormatter;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.CancellationException;
@@ -22,16 +21,19 @@ import java.util.concurrent.ExecutionException;
 /**
  * Ventana principal: selección de agente, entrada, resultado y estado de progreso.
  *
- * <p>El cliente del LLM se recibe por constructor. La ventana no arma sus propias
- * dependencias ni se muestra a sí misma: eso queda a cargo del punto de entrada.
+ * <p>El cliente del LLM, el registro de agentes y el exportador se reciben por
+ * constructor. La ventana no arma sus propias dependencias ni se muestra a sí misma:
+ * eso queda a cargo del punto de entrada.
  */
 public class AgentUI extends JFrame {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(AgentUI.class);
+    private static final Path DEFAULT_EXPORTS_DIR = Path.of("exports");
 
     private final LlmClient client;
+    private final ResultExporter exporter;
 
-    private final JComboBox<AgentType> agentComboBox;
+    private final JComboBox<AgentDefinition> agentComboBox;
     private final JLabel inputLabel;
     private final JTextArea inputArea;
     private final JTextArea outputArea;
@@ -44,7 +46,13 @@ public class AgentUI extends JFrame {
     private SwingWorker<String, String> currentWorker;
 
     public AgentUI(LlmClient client) {
+        this(client, AgentRegistry.defaultRegistry(), new ResultExporter());
+    }
+
+    public AgentUI(LlmClient client, AgentRegistry registry, ResultExporter exporter) {
         this.client = Objects.requireNonNull(client, "client");
+        Objects.requireNonNull(registry, "registry");
+        this.exporter = Objects.requireNonNull(exporter, "exporter");
 
         setTitle("Agentes IA - Agentes Inteligentes");
         setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
@@ -56,7 +64,18 @@ public class AgentUI extends JFrame {
         // Panel superior: selección de agente
         JPanel topPanel = new JPanel(new FlowLayout(FlowLayout.LEFT, 10, 10));
         topPanel.add(new JLabel("Seleccione el agente:"));
-        agentComboBox = new JComboBox<>(AgentType.values());
+        agentComboBox = new JComboBox<>(registry.all().toArray(AgentDefinition[]::new));
+        agentComboBox.setRenderer(new DefaultListCellRenderer() {
+            @Override
+            public Component getListCellRendererComponent(
+                    JList<?> list, Object value, int index, boolean isSelected, boolean cellHasFocus) {
+                super.getListCellRendererComponent(list, value, index, isSelected, cellHasFocus);
+                if (value instanceof AgentDefinition definition) {
+                    setText(definition.displayName());
+                }
+                return this;
+            }
+        });
         agentComboBox.addActionListener(e -> updateInputLabel());
         topPanel.add(agentComboBox);
         add(topPanel, BorderLayout.NORTH);
@@ -68,7 +87,8 @@ public class AgentUI extends JFrame {
         gbc.insets = new Insets(5, 10, 5, 10);
 
         // Label de input
-        inputLabel = new JLabel(((AgentType) agentComboBox.getSelectedItem()).getInputLabel());
+        AgentDefinition initialAgent = (AgentDefinition) agentComboBox.getSelectedItem();
+        inputLabel = new JLabel(initialAgent != null ? initialAgent.inputLabel() : "");
         gbc.gridx = 0;
         gbc.gridy = 0;
         gbc.weightx = 1.0;
@@ -164,9 +184,9 @@ public class AgentUI extends JFrame {
     }
 
     private void updateInputLabel() {
-        AgentType selected = (AgentType) agentComboBox.getSelectedItem();
+        AgentDefinition selected = (AgentDefinition) agentComboBox.getSelectedItem();
         if (selected != null) {
-            inputLabel.setText(selected.getInputLabel());
+            inputLabel.setText(selected.inputLabel());
         }
         inputArea.requestFocusInWindow();
     }
@@ -176,7 +196,7 @@ public class AgentUI extends JFrame {
             return;
         }
 
-        AgentType selected = (AgentType) agentComboBox.getSelectedItem();
+        AgentDefinition selected = (AgentDefinition) agentComboBox.getSelectedItem();
         if (selected == null) {
             JOptionPane.showMessageDialog(this,
                     "Seleccione un agente.",
@@ -289,10 +309,8 @@ public class AgentUI extends JFrame {
             return;
         }
 
-        File exportsDir = new File("exports");
-        String timestamp = LocalDateTime.now()
-                .format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"));
-        File suggested = new File(exportsDir, "resultado-" + timestamp + ".txt");
+        File exportsDir = DEFAULT_EXPORTS_DIR.toFile();
+        File suggested = exporter.suggestFile(DEFAULT_EXPORTS_DIR).toFile();
 
         JFileChooser chooser = new JFileChooser(exportsDir.exists() ? exportsDir : new File("."));
         chooser.setSelectedFile(suggested);
@@ -300,23 +318,14 @@ public class AgentUI extends JFrame {
             return;
         }
 
-        File file = chooser.getSelectedFile();
-        File parent = file.getParentFile();
-        if (parent != null && !parent.exists() && !parent.mkdirs()) {
-            JOptionPane.showMessageDialog(this,
-                    "No se pudo crear el directorio de destino: " + parent.getPath(),
-                    "Error al exportar",
-                    JOptionPane.ERROR_MESSAGE);
-            return;
-        }
-
+        Path target = chooser.getSelectedFile().toPath();
         try {
-            Files.writeString(file.toPath(), text, StandardCharsets.UTF_8);
+            exporter.export(target, text);
             JOptionPane.showMessageDialog(this,
                     "Archivo exportado exitosamente.",
                     "Exportar",
                     JOptionPane.INFORMATION_MESSAGE);
-        } catch (IOException e) {
+        } catch (IOException | IllegalArgumentException e) {
             LOGGER.error("Error al exportar el resultado", e);
             JOptionPane.showMessageDialog(this,
                     "No se pudo exportar el archivo: " + e.getMessage(),
