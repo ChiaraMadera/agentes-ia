@@ -46,16 +46,18 @@ public final class AgentRegistry {
      */
     public static AgentRegistry defaultRegistry() {
         return of(List.of(
-                AgentDefinition.fromPrompt(
+                AgentDefinition.fromSystemPrompt(
                         "code-generator",
                         "Generador de código",
                         "Ingrese las especificaciones del código:",
-                        GeneratorCodePrompt::build),
-                AgentDefinition.fromPrompt(
+                        GeneratorCodePrompt.SYSTEM_PROMPT,
+                        0.2),
+                AgentDefinition.fromSystemPrompt(
                         "text-translator",
                         "Traductor de textos al español",
                         "Ingrese el texto a traducir:",
-                        TranslatorTextPrompt::build)
+                        TranslatorTextPrompt.SYSTEM_PROMPT,
+                        0.3)
         ));
     }
 

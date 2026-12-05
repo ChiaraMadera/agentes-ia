@@ -13,14 +13,21 @@ import java.util.function.Consumer;
 public interface IAgent {
 
     /**
-     * Ejecuta el agente sobre un texto de entrada.
+     * Ejecuta el agente sobre un texto de entrada usando el modelo por defecto.
      *
      * @param text entrada del usuario; no puede ser {@code null} ni estar en blanco
      * @return texto generado por el LLM
-     * @throws LlmClientException si la llamada al modelo falla
+     * @throws LlmClientException       si la llamada al modelo falla
      * @throws IllegalArgumentException si {@code text} es {@code null} o está en blanco
      */
     String execute(String text);
+
+    /**
+     * Ejecuta el agente indicando un modelo específico (o {@code null} para usar el configurado).
+     */
+    default String execute(String text, String model) {
+        return execute(text);
+    }
 
     /**
      * Ejecuta el agente entregando la respuesta por fragmentos a medida que llega.
@@ -33,7 +40,14 @@ public interface IAgent {
      * @return texto completo generado por el LLM
      */
     default String executeStreaming(String text, Consumer<String> onChunk) {
-        String result = execute(text);
+        return executeStreaming(text, null, onChunk);
+    }
+
+    /**
+     * Ejecuta el agente en streaming indicando un modelo específico (o {@code null} para el configurado).
+     */
+    default String executeStreaming(String text, String model, Consumer<String> onChunk) {
+        String result = execute(text, model);
         if (onChunk != null) {
             onChunk.accept(result);
         }

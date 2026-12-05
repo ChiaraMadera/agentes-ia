@@ -1,12 +1,14 @@
 package org.example.agents;
 
 import org.example.client.LlmClient;
+import org.example.client.LlmRequest;
 import org.example.prompts.desarrollo.GeneratorCodePrompt;
 import org.example.prompts.texto.TranslatorTextPrompt;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -25,10 +27,37 @@ class AgentTest {
 
     @Test
     void generadorDelegaPromptYDevuelveRespuesta() {
-        LlmClient client = recordingClient("Genera el codigo", "public class Foo {}");
+        LlmClient client = recordingClient("Genera el código", "public class Foo {}");
         IAgent agent = new PromptAgent(client, GeneratorCodePrompt::build);
 
         assertEquals("public class Foo {}", agent.execute("haz una clase Foo"));
+    }
+
+    @Test
+    void agenteConSystemPromptSeparaInstruccionesDeEntradaYModelo() {
+        AtomicReference<LlmRequest> captured = new AtomicReference<>();
+        LlmClient client = new LlmClient() {
+            @Override
+            public String generate(String prompt) {
+                throw new AssertionError("Debía invocar generate(LlmRequest)");
+            }
+
+            @Override
+            public String generate(LlmRequest request) {
+                captured.set(request);
+                return "public class Foo {}";
+            }
+        };
+
+        IAgent agent = new PromptAgent(client, GeneratorCodePrompt.SYSTEM_PROMPT, 0.2);
+
+        String result = agent.execute("crea Foo", "qwen2.5-coder:7b");
+
+        assertEquals("public class Foo {}", result);
+        assertEquals("crea Foo", captured.get().prompt());
+        assertEquals(GeneratorCodePrompt.SYSTEM_PROMPT, captured.get().systemPrompt());
+        assertEquals("qwen2.5-coder:7b", captured.get().model());
+        assertEquals(0.2, captured.get().temperature());
     }
 
     @Test
