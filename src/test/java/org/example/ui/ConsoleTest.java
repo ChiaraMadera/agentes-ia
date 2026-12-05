@@ -4,6 +4,7 @@ import org.example.agents.AgentDefinition;
 import org.example.agents.AgentRegistry;
 import org.example.client.LlmClient;
 import org.example.client.LlmClientException;
+import org.example.client.LlmRequest;
 import org.junit.jupiter.api.Test;
 
 import java.io.ByteArrayInputStream;
@@ -11,6 +12,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -78,5 +80,25 @@ class ConsoleTest {
         String output = out.toString(StandardCharsets.UTF_8);
         assertTrue(output.contains("1- Agente Custom"));
         assertTrue(output.contains("eco:CUSTOM:hola"));
+    }
+
+    @Test
+    void consolaUsaStreamingParaEntregarFragmentos() {
+        LlmClient streamingClient = new LlmClient() {
+            @Override
+            public String generate(String prompt) {
+                throw new AssertionError("La consola debía usar streaming");
+            }
+
+            @Override
+            public String generateStreaming(LlmRequest request, Consumer<String> onChunk) {
+                onChunk.accept("parte1-");
+                onChunk.accept("parte2");
+                return "parte1-parte2";
+            }
+        };
+
+        String output = run("1\nhola\n0\n", streamingClient);
+        assertTrue(output.contains("parte1-parte2"));
     }
 }

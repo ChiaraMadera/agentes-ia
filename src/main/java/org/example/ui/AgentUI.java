@@ -9,6 +9,7 @@ import org.slf4j.LoggerFactory;
 
 import javax.swing.*;
 import java.awt.*;
+import java.awt.datatransfer.StringSelection;
 import java.awt.event.ActionEvent;
 import java.io.File;
 import java.io.IOException;
@@ -34,11 +35,13 @@ public class AgentUI extends JFrame {
     private final ResultExporter exporter;
 
     private final JComboBox<AgentDefinition> agentComboBox;
+    private final JComboBox<String> modelComboBox;
     private final JLabel inputLabel;
     private final JTextArea inputArea;
     private final JTextArea outputArea;
     private final JButton executeButton;
     private final JButton cancelButton;
+    private final JButton copyButton;
     private final JButton exportButton;
     private final JButton clearButton;
     private final JProgressBar progressBar;
@@ -61,9 +64,9 @@ public class AgentUI extends JFrame {
         setLayout(new BorderLayout(10, 10));
         ((JPanel) getContentPane()).setBorder(BorderFactory.createEmptyBorder(10, 10, 10, 10));
 
-        // Panel superior: selección de agente
+        // Panel superior: selección de agente y modelo
         JPanel topPanel = new JPanel(new FlowLayout(FlowLayout.LEFT, 10, 10));
-        topPanel.add(new JLabel("Seleccione el agente:"));
+        topPanel.add(new JLabel("Agente:"));
         agentComboBox = new JComboBox<>(registry.all().toArray(AgentDefinition[]::new));
         agentComboBox.setRenderer(new DefaultListCellRenderer() {
             @Override
@@ -78,6 +81,15 @@ public class AgentUI extends JFrame {
         });
         agentComboBox.addActionListener(e -> updateInputLabel());
         topPanel.add(agentComboBox);
+
+        topPanel.add(new JLabel("Modelo:"));
+        modelComboBox = new JComboBox<>();
+        String defaultModel = client.defaultModel();
+        if (defaultModel != null && !defaultModel.isBlank()) {
+            modelComboBox.addItem(defaultModel);
+            modelComboBox.setSelectedItem(defaultModel);
+        }
+        topPanel.add(modelComboBox);
         add(topPanel, BorderLayout.NORTH);
 
         // Panel central: input y output
@@ -144,6 +156,10 @@ public class AgentUI extends JFrame {
         primaryPanel.add(cancelButton);
 
         JPanel secondaryPanel = new JPanel(new FlowLayout(FlowLayout.RIGHT, 10, 5));
+        copyButton = new JButton("Copiar");
+        copyButton.setMnemonic('P');
+        copyButton.setEnabled(false);
+        copyButton.addActionListener(e -> copyResult());
         exportButton = new JButton("Exportar");
         exportButton.setMnemonic('X');
         exportButton.setEnabled(false);
@@ -151,6 +167,7 @@ public class AgentUI extends JFrame {
         clearButton = new JButton("Limpiar");
         clearButton.setMnemonic('L');
         clearButton.addActionListener(e -> clearFields());
+        secondaryPanel.add(copyButton);
         secondaryPanel.add(exportButton);
         secondaryPanel.add(clearButton);
 
@@ -181,6 +198,39 @@ public class AgentUI extends JFrame {
         authorLabel.setForeground(Color.GRAY);
         bottomPanel.add(authorLabel);
         add(bottomPanel, BorderLayout.SOUTH);
+
+        loadAvailableModels();
+    }
+
+    private void loadAvailableModels() {
+        new SwingWorker<List<String>, Void>() {
+            @Override
+            protected List<String> doInBackground() {
+                return client.listModels();
+            }
+
+            @Override
+            protected void done() {
+                try {
+                    List<String> models = get();
+                    if (models == null || models.isEmpty()) {
+                        return;
+                    }
+                    String previous = (String) modelComboBox.getSelectedItem();
+                    modelComboBox.removeAllItems();
+                    for (String model : models) {
+                        modelComboBox.addItem(model);
+                    }
+                    if (previous != null && models.contains(previous)) {
+                        modelComboBox.setSelectedItem(previous);
+                    }
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                } catch (ExecutionException e) {
+                    LOGGER.debug("No se pudieron consultar los modelos disponibles en Ollama", e.getCause());
+                }
+            }
+        }.execute();
     }
 
     private void updateInputLabel() {
@@ -214,18 +264,22 @@ public class AgentUI extends JFrame {
             return;
         }
 
+        String selectedModel = (String) modelComboBox.getSelectedItem();
+
         executeButton.setEnabled(false);
         cancelButton.setEnabled(true);
+        copyButton.setEnabled(false);
         exportButton.setEnabled(false);
         clearButton.setEnabled(false);
         agentComboBox.setEnabled(false);
+        modelComboBox.setEnabled(false);
         progressBar.setVisible(true);
         outputArea.setText("");
 
         currentWorker = new SwingWorker<>() {
             @Override
             protected String doInBackground() {
-                return selected.create(client).executeStreaming(input, chunk -> {
+                return selected.create(client).executeStreaming(input, selectedModel, chunk -> {
                     if (!isCancelled()) {
                         publish(chunk);
                     }
@@ -266,8 +320,10 @@ public class AgentUI extends JFrame {
                     executeButton.setEnabled(true);
                     cancelButton.setEnabled(false);
                     clearButton.setEnabled(true);
+                    copyButton.setEnabled(succeeded);
                     exportButton.setEnabled(succeeded);
                     agentComboBox.setEnabled(true);
+                    modelComboBox.setEnabled(true);
                     progressBar.setVisible(false);
                     currentWorker = null;
                 }
@@ -334,6 +390,16 @@ public class AgentUI extends JFrame {
         }
     }
 
+    private void copyResult() {
+        String text = outputArea.getText();
+        if (text.isBlank()) {
+            return;
+        }
+        Toolkit.getDefaultToolkit()
+                .getSystemClipboard()
+                .setContents(new StringSelection(text), null);
+    }
+
     private void clearFields() {
         if (currentWorker != null && !currentWorker.isDone()) {
             return;
@@ -341,6 +407,7 @@ public class AgentUI extends JFrame {
         inputArea.setText("");
         outputArea.setText("");
         progressBar.setVisible(false);
+        copyButton.setEnabled(false);
         exportButton.setEnabled(false);
         inputArea.requestFocusInWindow();
     }

@@ -27,7 +27,7 @@ public record AgentDefinition(
     }
 
     /**
-     * Atajo para definir un agente respaldado por {@link PromptAgent}.
+     * Atajo para definir un agente respaldado por {@link PromptAgent} con plantilla combinada.
      */
     public static AgentDefinition fromPrompt(
             String id,
@@ -37,6 +37,21 @@ public record AgentDefinition(
         Objects.requireNonNull(promptTemplate, "promptTemplate");
         return new AgentDefinition(id, displayName, inputLabel,
                 client -> new PromptAgent(client, promptTemplate));
+    }
+
+    /**
+     * Atajo para definir un agente respaldado por {@link PromptAgent} con {@code systemPrompt}
+     * separado del texto del usuario y temperatura opcional.
+     */
+    public static AgentDefinition fromSystemPrompt(
+            String id,
+            String displayName,
+            String inputLabel,
+            String systemPrompt,
+            Double temperature) {
+        requireText(systemPrompt, "systemPrompt");
+        return new AgentDefinition(id, displayName, inputLabel,
+                client -> new PromptAgent(client, systemPrompt, temperature));
     }
 
     /**

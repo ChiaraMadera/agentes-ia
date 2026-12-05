@@ -279,4 +279,65 @@ class OllamaClientTest {
         assertEquals("recuperado", client.generate("hola"));
         assertEquals(2, attempts.get());
     }
+
+    @Test
+    void enviaSystemPromptModeloYTemperaturaEnJson() throws Exception {
+        AtomicReference<String> receivedBody = new AtomicReference<>();
+        startServer(exchange -> {
+            receivedBody.set(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            byte[] body = "{\"response\":\"ok\"}".getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, body.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(body);
+            }
+        });
+
+        try (OllamaClient client = new OllamaClient(configFor(server.getAddress().getPort()))) {
+            LlmRequest request = new LlmRequest("hola", "Eres un asistente.", "mistral:7b", 0.2);
+            assertEquals("ok", client.generate(request));
+            assertEquals("llama3.2:3b", client.defaultModel());
+        }
+
+        String json = receivedBody.get();
+        assertTrue(json.contains("\"model\":\"mistral:7b\""));
+        assertTrue(json.contains("\"prompt\":\"hola\""));
+        assertTrue(json.contains("\"system\":\"Eres un asistente.\""));
+        assertTrue(json.contains("\"temperature\":0.2"));
+    }
+
+    @Test
+    void listModelsConsultaApiTagsYDevuelveNombres() throws Exception {
+        server = HttpServer.create(new InetSocketAddress(0), 0);
+        server.createContext("/api/tags", exchange -> {
+            byte[] body = "{\"models\":[{\"name\":\"llama3.2:3b\"},{\"name\":\"qwen2.5-coder:7b\"},{\"name\":\"llama3.2:3b\"}]}"
+                    .getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, body.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(body);
+            }
+        });
+        server.start();
+
+        try (OllamaClient client = new OllamaClient(configFor(server.getAddress().getPort()))) {
+            assertEquals(List.of("llama3.2:3b", "qwen2.5-coder:7b"), client.listModels());
+        }
+    }
+
+    @Test
+    void listModelsFallaAnteErrorHttp() throws Exception {
+        server = HttpServer.create(new InetSocketAddress(0), 0);
+        server.createContext("/api/tags", exchange -> {
+            byte[] body = "{\"error\":\"internal error\"}".getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(500, body.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(body);
+            }
+        });
+        server.start();
+
+        try (OllamaClient client = new OllamaClient(configFor(server.getAddress().getPort()))) {
+            LlmClientException ex = assertThrows(LlmClientException.class, client::listModels);
+            assertTrue(ex.getMessage().contains("500"));
+        }
+    }
 }
